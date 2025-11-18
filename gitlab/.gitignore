@@ -1,0 +1,28 @@
+# 敏感配置文件
+.env
+
+# 数据目录
+data/
+backups/
+runner/config/
+
+# 日志文件
+*.log
+
+# SSL 证书
+*.pem
+*.key
+*.crt
+
+# 临时文件
+*.tmp
+*.swp
+*~
+
+# macOS
+.DS_Store
+
+# IDE
+.vscode/
+.idea/
+*.sublime-*
