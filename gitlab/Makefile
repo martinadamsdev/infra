@@ -136,9 +136,14 @@ env: ## 检查环境变量配置
 		echo "请先运行: cp .env.example .env"; \
 	fi
 
-test-smtp: ## 测试 SMTP 邮件配置
-	@echo "${YELLOW}测试 SMTP 配置...${NC}"
-	@docker exec -it gitlab gitlab-rails console -e "Notify.test_email('test@example.com', 'Test', 'Test email').deliver_now"
+test-smtp: ## 测试 SMTP 邮件配置 (需要指定邮箱: make test-smtp EMAIL=test@example.com)
+	@if [ -z "$(EMAIL)" ]; then \
+		echo "${RED}错误: 请指定测试邮箱地址${NC}"; \
+		echo "用法: make test-smtp EMAIL=test@example.com"; \
+	else \
+		echo "${GREEN}测试 SMTP 配置...${NC}"; \
+		cd scripts && ./test-smtp.sh $(EMAIL); \
+	fi
 
 rebuild: ## 重建并重启所有服务
 	@echo "${YELLOW}重建服务...${NC}"
