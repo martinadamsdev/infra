@@ -1,0 +1,244 @@
+version: '3.8'
+
+networks:
+  gitlab-network:
+    driver: bridge
+    name: ${DOCKER_NETWORK}
+
+volumes:
+  gitlab-config:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${GITLAB_HOME}/config
+  gitlab-logs:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${GITLAB_HOME}/logs
+  gitlab-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${GITLAB_HOME}/data
+  traefik-config:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/traefik
+  letsencrypt:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ./data/letsencrypt
+
+services:
+  # Traefik 反向代理
+  traefik:
+    image: traefik:${TRAEFIK_VERSION}
+    container_name: traefik
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - gitlab-network
+    ports:
+      - "80:80"       # HTTP
+      - "443:443"     # HTTPS
+      - "443:443/udp" # HTTP/3 (QUIC)
+      - "8080:8080"   # Traefik Dashboard (可选，生产环境建议关闭或限制访问)
+    environment:
+      - TZ=${GITLAB_TIMEZONE}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./config/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./config/traefik-dynamic.yml:/etc/traefik/dynamic.yml:ro
+      - letsencrypt:/letsencrypt
+      - traefik-config:/config
+    labels:
+      - "traefik.enable=true"
+      # Dashboard 配置 (可选)
+      - "traefik.http.routers.traefik-dashboard.rule=Host(`traefik.${GITLAB_DOMAIN}`)"
+      - "traefik.http.routers.traefik-dashboard.entrypoints=websecure"
+      - "traefik.http.routers.traefik-dashboard.tls=true"
+      - "traefik.http.routers.traefik-dashboard.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.traefik-dashboard.service=api@internal"
+      # 启用 HTTP/3
+      - "traefik.http.routers.traefik-dashboard.tls.options=default@file"
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # GitLab 主服务
+  gitlab:
+    image: gitlab/gitlab-ce:${GITLAB_VERSION}-ce.0
+    container_name: gitlab
+    restart: unless-stopped
+    hostname: ${GITLAB_DOMAIN}
+    networks:
+      - gitlab-network
+    ports:
+      - "${GITLAB_SSH_PORT}:22"  # SSH
+    environment:
+      TZ: ${GITLAB_TIMEZONE}
+      GITLAB_OMNIBUS_CONFIG: |
+        # 外部访问 URL
+        external_url 'https://${GITLAB_DOMAIN}'
+
+        # SSH 配置
+        gitlab_rails['gitlab_shell_ssh_port'] = ${GITLAB_SSH_PORT}
+
+        # SMTP 邮件配置
+        gitlab_rails['smtp_enable'] = ${SMTP_ENABLED}
+        gitlab_rails['smtp_address'] = "${SMTP_ADDRESS}"
+        gitlab_rails['smtp_port'] = ${SMTP_PORT}
+        gitlab_rails['smtp_user_name'] = "${SMTP_USER_NAME}"
+        gitlab_rails['smtp_password'] = "${SMTP_PASSWORD}"
+        gitlab_rails['smtp_domain'] = "${SMTP_DOMAIN}"
+        gitlab_rails['smtp_authentication'] = "${SMTP_AUTHENTICATION}"
+        gitlab_rails['smtp_enable_starttls_auto'] = ${SMTP_ENABLE_STARTTLS_AUTO}
+        gitlab_rails['smtp_tls'] = ${SMTP_TLS}
+        gitlab_rails['gitlab_email_from'] = "${SMTP_USER_NAME}"
+        gitlab_rails['gitlab_email_reply_to'] = "${SMTP_USER_NAME}"
+
+        # HTTPS 配置 (由 Traefik 处理 SSL)
+        nginx['listen_port'] = 80
+        nginx['listen_https'] = false
+        nginx['proxy_set_headers'] = {
+          "X-Forwarded-Proto" => "https",
+          "X-Forwarded-Ssl" => "on",
+          "X-Forwarded-For" => "$$proxy_add_x_forwarded_for",
+          "X-Forwarded-Host" => "$$http_host",
+          "X-Real-IP" => "$$remote_addr",
+          "Host" => "$$http_host"
+        }
+
+        # Container Registry 配置
+        registry_external_url 'https://${REGISTRY_HOST}'
+        gitlab_rails['registry_enabled'] = ${REGISTRY_ENABLED}
+        registry_nginx['listen_port'] = 5050
+        registry_nginx['listen_https'] = false
+        registry_nginx['proxy_set_headers'] = {
+          "X-Forwarded-Proto" => "https",
+          "X-Forwarded-Ssl" => "on"
+        }
+
+        # Git LFS 配置
+        gitlab_rails['lfs_enabled'] = true
+        gitlab_rails['lfs_storage_path'] = "/var/opt/gitlab/gitlab-rails/shared/lfs-objects"
+
+        # 备份配置
+        gitlab_rails['backup_keep_time'] = 604800  # 7 天
+        gitlab_rails['backup_path'] = "/var/opt/gitlab/backups"
+        gitlab_rails['backup_archive_permissions'] = 0644
+
+        # 性能优化
+        postgresql['shared_buffers'] = "256MB"
+        postgresql['max_connections'] = 200
+        sidekiq['max_concurrency'] = 10
+
+        # 监控
+        prometheus_monitoring['enable'] = true
+        grafana['enable'] = false
+
+        # 时区
+        gitlab_rails['time_zone'] = '${GITLAB_TIMEZONE}'
+
+        # 初始 root 密码 (首次启动后请立即修改)
+        gitlab_rails['initial_root_password'] = "${GITLAB_ROOT_PASSWORD}"
+
+        # Pages 配置 (可选)
+        pages_external_url "https://pages.${GITLAB_DOMAIN}"
+        gitlab_pages['enable'] = true
+        pages_nginx['enable'] = false
+        gitlab_pages['listen_proxy'] = "0.0.0.0:8090"
+
+        # 信任代理
+        gitlab_rails['trusted_proxies'] = ['traefik', '172.16.0.0/12']
+
+        # 会话配置
+        gitlab_rails['session_cookie_secure'] = true
+    volumes:
+      - gitlab-config:/etc/gitlab
+      - gitlab-logs:/var/log/gitlab
+      - gitlab-data:/var/opt/gitlab
+      - ./backups:/var/opt/gitlab/backups
+    shm_size: '256m'
+    deploy:
+      resources:
+        limits:
+          memory: ${GITLAB_MEMORY_LIMIT}
+          cpus: '${GITLAB_CPU_LIMIT}'
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=${DOCKER_NETWORK}"
+
+      # GitLab Web 路由
+      - "traefik.http.routers.gitlab.rule=Host(`${GITLAB_DOMAIN}`)"
+      - "traefik.http.routers.gitlab.entrypoints=websecure"
+      - "traefik.http.routers.gitlab.tls=true"
+      - "traefik.http.routers.gitlab.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.gitlab.service=gitlab"
+      - "traefik.http.services.gitlab.loadbalancer.server.port=80"
+
+      # Container Registry 路由
+      - "traefik.http.routers.registry.rule=Host(`${REGISTRY_HOST}`)"
+      - "traefik.http.routers.registry.entrypoints=websecure"
+      - "traefik.http.routers.registry.tls=true"
+      - "traefik.http.routers.registry.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.registry.service=registry"
+      - "traefik.http.services.registry.loadbalancer.server.port=5050"
+
+      # GitLab Pages 路由 (可选)
+      - "traefik.http.routers.pages.rule=HostRegexp(`{subdomain:[a-z0-9-]+}.pages.${GITLAB_DOMAIN}`)"
+      - "traefik.http.routers.pages.entrypoints=websecure"
+      - "traefik.http.routers.pages.tls=true"
+      - "traefik.http.routers.pages.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.pages.service=pages"
+      - "traefik.http.services.pages.loadbalancer.server.port=8090"
+
+      # HTTP 到 HTTPS 重定向
+      - "traefik.http.routers.gitlab-http.rule=Host(`${GITLAB_DOMAIN}`)"
+      - "traefik.http.routers.gitlab-http.entrypoints=web"
+      - "traefik.http.routers.gitlab-http.middlewares=redirect-to-https"
+      - "traefik.http.middlewares.redirect-to-https.redirectscheme.scheme=https"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost/-/health || exit 1"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 300s
+
+  # GitLab Runner
+  gitlab-runner:
+    image: gitlab/gitlab-runner:alpine
+    container_name: gitlab-runner
+    restart: unless-stopped
+    networks:
+      - gitlab-network
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./runner/config:/etc/gitlab-runner
+    environment:
+      - TZ=${GITLAB_TIMEZONE}
+    depends_on:
+      - gitlab
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+          cpus: '1'
+    healthcheck:
+      test: ["CMD", "gitlab-runner", "verify"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s

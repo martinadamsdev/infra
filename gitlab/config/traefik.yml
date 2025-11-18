@@ -1,0 +1,113 @@
+# Traefik 静态配置
+# 文档: https://doc.traefik.io/traefik/
+
+# API 和 Dashboard
+api:
+  dashboard: true  # 启用 Dashboard
+  insecure: false  # 生产环境设置为 false
+
+# 日志配置
+log:
+  level: INFO  # DEBUG, INFO, WARN, ERROR
+  format: json
+  filePath: /config/traefik.log
+
+# 访问日志
+accessLog:
+  format: json
+  filePath: /config/access.log
+  bufferingSize: 100
+  filters:
+    statusCodes:
+      - "400-499"
+      - "500-599"
+    retryAttempts: true
+    minDuration: "10ms"
+
+# 入口点 (Entrypoints)
+entryPoints:
+  # HTTP 入口 (端口 80)
+  web:
+    address: ":80"
+    http:
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+          permanent: true
+
+  # HTTPS 入口 (端口 443)
+  websecure:
+    address: ":443"
+    http:
+      tls:
+        certResolver: letsencrypt
+        domains:
+          - main: "sky-flux.cn"
+            sans:
+              - "*.sky-flux.cn"
+      middlewares:
+        - security-headers@file
+        - rate-limit@file
+    # HTTP/3 支持
+    http3:
+      advertisedPort: 443
+    transport:
+      respondingTimeouts:
+        readTimeout: 60s
+        writeTimeout: 60s
+        idleTimeout: 180s
+
+# 证书解析器
+certificatesResolvers:
+  letsencrypt:
+    acme:
+      email: ${ACME_EMAIL}
+      storage: /letsencrypt/acme.json
+      caServer: ${ACME_SERVER}
+      # HTTP Challenge
+      httpChallenge:
+        entryPoint: web
+      # TLS Challenge (推荐用于通配符证书)
+      # tlsChallenge: {}
+      # DNS Challenge (需要配置 DNS 提供商)
+      # dnsChallenge:
+      #   provider: cloudflare
+      #   delayBeforeCheck: 0
+
+# Providers
+providers:
+  # Docker Provider
+  docker:
+    endpoint: "unix:///var/run/docker.sock"
+    exposedByDefault: false
+    network: gitlab-network
+    watch: true
+
+  # 文件 Provider (动态配置)
+  file:
+    filename: /etc/traefik/dynamic.yml
+    watch: true
+
+# 全局配置
+global:
+  checkNewVersion: true
+  sendAnonymousUsage: false
+
+# Metrics (可选 - Prometheus)
+metrics:
+  prometheus:
+    addEntryPointsLabels: true
+    addRoutersLabels: true
+    addServicesLabels: true
+    entryPoint: metrics
+    buckets:
+      - 0.1
+      - 0.3
+      - 1.0
+      - 3.0
+      - 10.0
+
+# Ping 健康检查
+ping:
+  entryPoint: web
