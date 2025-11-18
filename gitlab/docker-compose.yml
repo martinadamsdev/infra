@@ -166,6 +166,58 @@ services:
 
         # 会话配置
         gitlab_rails['session_cookie_secure'] = true
+
+        # OAuth 第三方登录配置
+        # 飞书 OAuth
+        gitlab_rails['omniauth_enabled'] = ${FEISHU_OAUTH_ENABLED:-false} || ${WECHAT_OAUTH_ENABLED:-false}
+        gitlab_rails['omniauth_allow_single_sign_on'] = ['feishu', 'wechat_work']
+        gitlab_rails['omniauth_block_auto_created_users'] = false
+        gitlab_rails['omniauth_auto_link_user'] = ['feishu', 'wechat_work']
+        gitlab_rails['omniauth_providers'] = [
+          {
+            name: 'feishu',
+            label: '${FEISHU_OAUTH_NAME}',
+            app_id: '${FEISHU_APP_ID}',
+            app_secret: '${FEISHU_APP_SECRET}',
+            args: {
+              scope: 'contact:user.base:readonly contact:user.email:readonly'
+            }
+          },
+          {
+            name: 'wechat_work',
+            label: '${WECHAT_OAUTH_NAME}',
+            app_id: '${WECHAT_APP_ID}',
+            app_secret: '${WECHAT_APP_SECRET}',
+            args: {
+              scope: 'snsapi_userinfo'
+            }
+          }
+        ]
+
+        # LDAP 配置
+        gitlab_rails['ldap_enabled'] = ${LDAP_ENABLED:-false}
+        gitlab_rails['ldap_servers'] = YAML.load <<-EOS
+          main:
+            label: 'LDAP'
+            host: '${LDAP_HOST}'
+            port: ${LDAP_PORT}
+            uid: '${LDAP_UID}'
+            bind_dn: '${LDAP_BIND_DN}'
+            password: '${LDAP_PASSWORD}'
+            encryption: '${LDAP_METHOD}'
+            verify_certificates: true
+            active_directory: false
+            allow_username_or_email_login: true
+            block_auto_created_users: false
+            base: '${LDAP_BASE}'
+            user_filter: '${LDAP_USER_FILTER}'
+            attributes:
+              username: ['${LDAP_UID}']
+              email: ['${LDAP_EMAIL_ATTRIBUTE}']
+              name: '${LDAP_NAME_ATTRIBUTE}'
+              first_name: 'givenName'
+              last_name: 'sn'
+        EOS
     volumes:
       - gitlab-config:/etc/gitlab
       - gitlab-logs:/var/log/gitlab
