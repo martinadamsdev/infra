@@ -135,11 +135,32 @@ add_docker_repo() {
 
     # Download the official repo file first
     log_info "Downloading Docker CE repository configuration..."
-    wget -O /etc/yum.repos.d/docker-ce.repo \
-        https://download.docker.com/linux/centos/docker-ce.repo || {
+
+    # Try multiple methods to download the repo file
+    local download_success=false
+
+    # Method 1: Try wget with IPv4 only and no certificate check
+    if wget --inet4-only --no-check-certificate -O /etc/yum.repos.d/docker-ce.repo \
+        https://download.docker.com/linux/centos/docker-ce.repo 2>/dev/null; then
+        download_success=true
+        log_info "Downloaded using wget (IPv4)"
+    # Method 2: Try curl with IPv4 only
+    elif curl -4 -fsSL -o /etc/yum.repos.d/docker-ce.repo \
+        https://download.docker.com/linux/centos/docker-ce.repo 2>/dev/null; then
+        download_success=true
+        log_info "Downloaded using curl (IPv4)"
+    # Method 3: Try downloading from Tencent mirror directly
+    elif curl -fsSL -o /etc/yum.repos.d/docker-ce.repo \
+        "${SELECTED_MIRROR}/docker-ce/linux/centos/docker-ce.repo" 2>/dev/null; then
+        download_success=true
+        log_info "Downloaded from Tencent Cloud mirror directly"
+    fi
+
+    if [ "$download_success" = false ]; then
         log_error "Failed to download Docker CE repository file"
+        log_error "Tried multiple methods (wget, curl, direct mirror)"
         exit 1
-    }
+    fi
 
     # Replace official URL with Tencent Cloud mirror
     # Reference: https://mirrors.tencent.com/help/docker-ce.html
