@@ -3,8 +3,10 @@
 ###############################################################################
 # Docker CE Installation Script for Rocky Linux 9.6
 # Description: Installs the latest version of Docker CE on Rocky Linux 9.6
+#              Optimized for Tencent Cloud with internal/external mirror fallback
 # Author: Auto-generated
 # Date: 2025-11-18
+# Reference: /Users/martinadamsdev/workspace/crew-service-backend/Dockerfile
 ###############################################################################
 
 set -e  # Exit on error
@@ -86,18 +88,70 @@ install_dependencies() {
         dnf-plugins-core \
         yum-utils \
         device-mapper-persistent-data \
-        lvm2
+        lvm2 \
+        curl \
+        wget
 
     log_info "Dependencies installed successfully"
 }
 
-# Add Docker repository
+# Test Tencent Cloud mirror availability
+test_tencent_mirror() {
+    local mirror_url=$1
+    local test_url="${mirror_url}/docker-ce/linux/centos/docker-ce.repo"
+
+    log_info "Testing mirror: $mirror_url"
+
+    # Test with timeout of 5 seconds
+    if curl --connect-timeout 5 --max-time 10 -f -s -o /dev/null "$test_url" 2>/dev/null; then
+        return 0
+    else
+        return 1
+    fi
+}
+
+# Add Docker repository using Tencent Cloud mirrors
 add_docker_repo() {
-    log_info "Adding Docker CE repository..."
+    log_info "Configuring Docker CE repository with Tencent Cloud mirror..."
 
-    dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
+    # Define mirror URLs (internal network first, external as fallback)
+    # Official Tencent Cloud documentation: https://www.tencentcloud.com/zh/document/product/213/8623
+    local INTERNAL_MIRROR="http://mirrors.tencentyun.com"      # Internal network (faster for Tencent Cloud)
+    local EXTERNAL_MIRROR="https://mirrors.cloud.tencent.com"  # Public network
+    local SELECTED_MIRROR=""
 
-    log_info "Docker repository added successfully"
+    # Try internal mirror first
+    if test_tencent_mirror "$INTERNAL_MIRROR"; then
+        SELECTED_MIRROR="$INTERNAL_MIRROR"
+        log_info "✓ Using internal Tencent Cloud mirror (mirrors.tencentyun.com)"
+    elif test_tencent_mirror "$EXTERNAL_MIRROR"; then
+        SELECTED_MIRROR="$EXTERNAL_MIRROR"
+        log_info "✓ Using external Tencent Cloud mirror (mirrors.cloud.tencent.com)"
+    else
+        log_error "Both Tencent Cloud mirrors are unavailable"
+        log_error "Please check your network connection"
+        exit 1
+    fi
+
+    # Download the official repo file first
+    log_info "Downloading Docker CE repository configuration..."
+    wget -O /etc/yum.repos.d/docker-ce.repo \
+        https://download.docker.com/linux/centos/docker-ce.repo || {
+        log_error "Failed to download Docker CE repository file"
+        exit 1
+    }
+
+    # Replace official URL with Tencent Cloud mirror
+    # Reference: https://mirrors.tencent.com/help/docker-ce.html
+    log_info "Replacing with Tencent Cloud mirror: $SELECTED_MIRROR"
+    sed -i "s+https\?://download.docker.com+${SELECTED_MIRROR}/docker-ce+g" \
+        /etc/yum.repos.d/docker-ce.repo
+
+    # Generate DNF cache
+    log_info "Updating repository cache..."
+    dnf makecache
+
+    log_info "Docker repository configured successfully with Tencent Cloud mirror"
 }
 
 # Install Docker CE
